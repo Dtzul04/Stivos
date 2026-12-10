@@ -44,11 +44,14 @@ function formatWhen(iso: string): string {
   }).format(new Date(iso));
 }
 
+type LoadState = "loading" | "ready" | "error";
+
 export default function App() {
   const [classes, setClasses] = useState<DanceClass[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [studentId, setStudentId] = useState<number | "">("");
+  const [loadState, setLoadState] = useState<LoadState>("loading");
   const [error, setError] = useState<string | null>(null);
   // Success text shown and announced to screen readers.
   const [status, setStatus] = useState<string | null>(null);
@@ -61,7 +64,7 @@ export default function App() {
       fetch(`${API}/bookings`),
     ]);
     if (!classResponse.ok || !studentResponse.ok || !bookingResponse.ok) {
-      throw new Error("Could not load the studio.");
+      throw new Error("We couldn't load the studio. Please try again.");
     }
     const [classRows, studentRows, bookingRows] = (await Promise.all([
       classResponse.json(),
@@ -74,10 +77,27 @@ export default function App() {
     setStudentId((current) => current || (studentRows[0]?.id ?? ""));
   }, []);
 
+  const retryLoad = useCallback(async () => {
+    setLoadState("loading");
+    setError(null);
+    try {
+      await load();
+      setLoadState("ready");
+    } catch {
+      setLoadState("error");
+      setError("We couldn't load the studio. Please try again.");
+    }
+  }, [load]);
+
   useEffect(() => {
-    load().catch((reason: unknown) => {
-      setError(reason instanceof Error ? reason.message : "Could not load the studio.");
-    });
+    load()
+      .then(() => {
+        setLoadState("ready");
+      })
+      .catch(() => {
+        setLoadState("error");
+        setError("We couldn't load the studio. Please try again.");
+      });
   }, [load]);
 
   async function book(classId: number) {
@@ -150,83 +170,127 @@ export default function App() {
         {error ?? status}
       </div>
 
-      <section className="panel" aria-labelledby="who-heading">
+      {loadState === "error" ? (
+        <div className="retry-row">
+          <button type="button" className="ghost" onClick={() => void retryLoad()}>
+            Retry
+          </button>
+        </div>
+      ) : null}
+
+      <section
+        className="panel"
+        aria-labelledby="who-heading"
+        aria-busy={loadState === "loading"}
+      >
         <h2 id="who-heading">Who is booking</h2>
         <p className="panel-lead">Choose the student for the next Book click.</p>
         <label className="field">
           Student
           <select
-            value={studentId}
+            value={loadState === "ready" ? studentId : ""}
+            disabled={loadState !== "ready" || students.length === 0}
             onChange={(event) => setStudentId(Number(event.target.value))}
           >
-            {students.map((student) => (
-              <option key={student.id} value={student.id}>
-                {student.name}
-              </option>
-            ))}
+            {loadState === "loading" ? (
+              <option value="">Loading students...</option>
+            ) : loadState === "error" ? (
+              <option value="">Students unavailable</option>
+            ) : students.length === 0 ? (
+              <option value="">No students available</option>
+            ) : (
+              students.map((student) => (
+                <option key={student.id} value={student.id}>
+                  {student.name}
+                </option>
+              ))
+            )}
           </select>
         </label>
       </section>
 
-      <section className="panel" aria-labelledby="classes-heading">
+      <section
+        className="panel"
+        aria-labelledby="classes-heading"
+        aria-busy={loadState === "loading"}
+      >
         <h2 id="classes-heading">Classes</h2>
         <p className="panel-lead">Open spots fill first. A full class waitlists you.</p>
-        <ul className="list">
-          {classes.map((danceClass, index) => (
-            <li
-              key={danceClass.id}
-              className="row"
-              style={{ animationDelay: `${0.04 * index}s` }}
-            >
-              <strong>{danceClass.name}</strong>
-              <span className="meta">
-                {danceClass.instructor} · {formatWhen(danceClass.start_time)} ·{" "}
-                {danceClass.spots_remaining} of {danceClass.capacity} left
-              </span>
-              <button
-                type="button"
-                className="primary"
-                // Clearer name for screen readers than just "Book".
-                aria-label={`Book ${danceClass.name}`}
-                disabled={busy || studentId === ""}
-                onClick={() => book(danceClass.id)}
+        {loadState === "loading" ? (
+          <p className="empty">Loading classes...</p>
+        ) : loadState === "error" ? (
+          <p className="empty">Studio data is unavailable.</p>
+        ) : classes.length === 0 ? (
+          <p className="empty">No classes scheduled yet.</p>
+        ) : (
+          <ul className="list">
+            {classes.map((danceClass, index) => (
+              <li
+                key={danceClass.id}
+                className="row"
+                style={{ animationDelay: `${0.04 * index}s` }}
               >
-                Book
-              </button>
-            </li>
-          ))}
-        </ul>
+                <strong>{danceClass.name}</strong>
+                <span className="meta">
+                  {danceClass.instructor} · {formatWhen(danceClass.start_time)} ·{" "}
+                  {danceClass.spots_remaining} of {danceClass.capacity} left
+                </span>
+                <button
+                  type="button"
+                  className="primary"
+                  // Clearer name for screen readers than just "Book".
+                  aria-label={`Book ${danceClass.name}`}
+                  disabled={busy || loadState !== "ready" || studentId === ""}
+                  onClick={() => book(danceClass.id)}
+                >
+                  Book
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
-      <section className="panel" aria-labelledby="bookings-heading">
+      <section
+        className="panel"
+        aria-labelledby="bookings-heading"
+        aria-busy={loadState === "loading"}
+      >
         <h2 id="bookings-heading">Bookings</h2>
         <p className="panel-lead">Cancel a booked spot to promote the oldest waitlisted student.</p>
-        {openBookings.length === 0 ? <p className="empty">No bookings yet.</p> : null}
-        <ul className="list">
-          {openBookings.map((booking, index) => (
-            <li
-              key={booking.id}
-              className="row"
-              style={{ animationDelay: `${0.04 * index}s` }}
-            >
-              <strong>{studentName.get(booking.student_id) ?? "Student"}</strong>
-              <span className="meta">
-                {className.get(booking.class_id) ?? "Class"}
-                <span className={`status ${booking.status}`}>{booking.status}</span>
-              </span>
-              <button
-                type="button"
-                className="ghost"
-                // Includes student + class so "Cancel" is not ambiguous.
-                aria-label={`Cancel booking for ${studentName.get(booking.student_id) ?? "student"} in ${className.get(booking.class_id) ?? "class"}`}
-                disabled={busy}
-                onClick={() => cancel(booking.id)}
+        {loadState === "loading" ? (
+          <p className="empty">Loading bookings...</p>
+        ) : loadState === "error" ? (
+          <p className="empty">Studio data is unavailable.</p>
+        ) : openBookings.length === 0 ? (
+          <p className="empty">No bookings yet.</p>
+        ) : (
+          <ul className="list">
+            {openBookings.map((booking, index) => (
+              <li
+                key={booking.id}
+                className="row"
+                style={{ animationDelay: `${0.04 * index}s` }}
               >
-                Cancel
-              </button>
-            </li>
-          ))}
-        </ul>
+                <strong>{studentName.get(booking.student_id) ?? "Student"}</strong>
+                <span className="meta">
+                  {className.get(booking.class_id) ?? "Class"}
+                  <span className={`status ${booking.status}`}>{booking.status}</span>
+                </span>
+                <button
+                  type="button"
+                  className="ghost"
+                  // Includes student + class so "Cancel" is not ambiguous.
+                  aria-label={`Cancel booking for ${studentName.get(booking.student_id) ?? "student"} in ${className.get(booking.class_id) ?? "class"}`}
+                  disabled={busy}
+                  onClick={() => cancel(booking.id)}
+                >
+                  Cancel
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
     </div>
   );
